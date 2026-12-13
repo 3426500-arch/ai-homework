@@ -63,16 +63,26 @@ export interface BuiltWorldData {
   overworldGroup: THREE.Group;
   weiyangGroup: THREE.Group;
   changleGroup: THREE.Group;
+  testWorldGroup: THREE.Group;
+  testWorldBuiltGroup: THREE.Group;
   colliders: Record<SceneZone, BoxCollider[]>;
   pillars: Record<SceneZone, CylinderCollider[]>;
   waterZones: WaterZone[];
   waterMeshes: THREE.Mesh[];
+  testWorldWaterZones: WaterZone[];
+  testWorldWaterMeshes: THREE.Mesh[];
   interactables: InteractablePoint[];
   lanternLights: THREE.PointLight[];
   lanternBulbs: THREE.Mesh[];
+  testWorldLanternLights: THREE.PointLight[];
+  testWorldLanternBulbs: THREE.Mesh[];
+  testWorldBaseColliderCount: number;
+  testWorldBasePillarCount: number;
+  testWorldBaseMinimapCount: number;
   cloudGroup: THREE.Group;
   foliageMeshes: THREE.Object3D[];
   minimapStructures: { x: number; z: number; w: number; d: number; color: string; label?: string }[];
+  testWorldMinimapStructures: { x: number; z: number; w: number; d: number; color: string; label?: string }[];
 }
 
 /**
@@ -130,6 +140,7 @@ function buildHanBuilding(params: {
   minimapStructures: BuiltWorldData['minimapStructures'];
   label?: string;
   hasPorchPillars?: boolean;
+  baseYOverride?: number;
 }): THREE.Group {
   const {
     x,
@@ -146,10 +157,11 @@ function buildHanBuilding(params: {
     minimapStructures,
     label,
     hasPorchPillars = false,
+    baseYOverride,
   } = params;
 
   const group = new THREE.Group();
-  const baseY = groundHeightAt(x, z);
+  const baseY = baseYOverride ?? groundHeightAt(x, z);
   group.position.set(x, baseY, z);
   group.rotation.y = rotY;
 
@@ -431,6 +443,7 @@ function addWallSegment(params: {
   climbable?: boolean;
   eaveBlock?: boolean;
   tag?: string;
+  baseYOverride?: number;
 }): void {
   const {
     parent,
@@ -446,8 +459,9 @@ function addWallSegment(params: {
     climbable = true,
     eaveBlock = false,
     tag = 'wall',
+    baseYOverride,
   } = params;
-  const baseY = groundHeightAt(x, z);
+  const baseY = baseYOverride ?? groundHeightAt(x, z);
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
   mesh.position.set(x, baseY + h * 0.5, z);
   mesh.castShadow = true;
@@ -484,9 +498,14 @@ function addWallSegment(params: {
 /**
  * Builds a realistic multi-part 3D cooking stove (灶台) with chimney, iron wok, and glowing embers.
  */
-function buildCookingStove(x: number, z: number, textures: ProceduralTexturePack): THREE.Group {
+function buildCookingStove(
+  x: number,
+  z: number,
+  textures: ProceduralTexturePack,
+  baseYOverride?: number,
+): THREE.Group {
   const g = new THREE.Group();
-  const baseY = groundHeightAt(x, z);
+  const baseY = baseYOverride ?? groundHeightAt(x, z);
   g.position.set(x, baseY, z);
 
   const clayMat = new THREE.MeshStandardMaterial({
@@ -768,11 +787,13 @@ export function buildWesternHanWorld(textures: ProceduralTexturePack): BuiltWorl
     overworld: [],
     weiyang_interior: [],
     changle_interior: [],
+    test_world: [],
   };
   const pillars: Record<SceneZone, CylinderCollider[]> = {
     overworld: [],
     weiyang_interior: [],
     changle_interior: [],
+    test_world: [],
   };
   const waterZones: WaterZone[] = [];
   const waterMeshes: THREE.Mesh[] = [];
@@ -781,6 +802,7 @@ export function buildWesternHanWorld(textures: ProceduralTexturePack): BuiltWorl
   const lanternBulbs: THREE.Mesh[] = [];
   const foliageMeshes: THREE.Object3D[] = [];
   const minimapStructures: BuiltWorldData['minimapStructures'] = [];
+  const testWorldMinimapStructures: BuiltWorldData['minimapStructures'] = [];
 
   // 1. Extended natural terrain mesh (320m x 320m so no void edges!)
   const terrainGeo = new THREE.PlaneGeometry(320, 320, 96, 96);
@@ -1525,19 +1547,685 @@ export function buildWesternHanWorld(textures: ProceduralTexturePack): BuiltWorl
   });
   changleGroup.visible = false;
 
+  // 17. Designer Test World (實驗世界：只有一片很大的綠地與幾片牆)
+  const testWorldGroup = new THREE.Group();
+  testWorldGroup.visible = false;
+
+  const testGrassTex = textures.grassGround.clone();
+  testGrassTex.needsUpdate = true;
+  testGrassTex.repeat.set(36, 36);
+  const testFieldGeo = new THREE.PlaneGeometry(260, 260, 1, 1);
+  testFieldGeo.rotateX(-Math.PI / 2);
+  const testFieldMat = new THREE.MeshStandardMaterial({
+    map: testGrassTex,
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+  const testFieldMesh = new THREE.Mesh(testFieldGeo, testFieldMat);
+  testFieldMesh.receiveShadow = true;
+  testWorldGroup.add(testFieldMesh);
+
+  // Several test walls for collision, climbing (C), eave-blocking, and combat cover testing
+  const testWalls: { x: number; z: number; w: number; d: number; h: number; eaveBlock: boolean; palaceStyle?: boolean }[] = [
+    // North wall directly ahead of spawn (climbable over top!)
+    { x: 0, z: -12, w: 18, d: 2.2, h: 4.4, eaveBlock: false },
+    // West palace-style wall with overhanging eaves (blocks climbing past top!)
+    { x: -16, z: 0, w: 2.2, d: 16, h: 4.5, eaveBlock: true, palaceStyle: true },
+    // East tall rammed-earth wall (climbable)
+    { x: 16, z: 0, w: 2.2, d: 14, h: 5.4, eaveBlock: false },
+    // South-East low cover wall
+    { x: 10, z: 22, w: 10, d: 1.8, h: 2.4, eaveBlock: false },
+    // North-West wing wall
+    { x: -12, z: -24, w: 12, d: 2.0, h: 3.8, eaveBlock: false },
+  ];
+
+  for (const tw of testWalls) {
+    addWallSegment({
+      parent: testWorldGroup,
+      x: tw.x,
+      z: tw.z,
+      w: tw.w,
+      d: tw.d,
+      h: tw.h,
+      material: tw.palaceStyle ? palaceWallMat : wallMat,
+      capMaterial: capMat,
+      colliders: colliders.test_world,
+      minimapStructures: testWorldMinimapStructures,
+      climbable: true,
+      eaveBlock: tw.eaveBlock,
+      tag: tw.palaceStyle ? 'palace_wall' : 'wall',
+      baseYOverride: 0,
+    });
+  }
+
+  const testWorldBuiltGroup = new THREE.Group();
+  testWorldGroup.add(testWorldBuiltGroup);
+
+  const testWorldBaseColliderCount = colliders.test_world.length;
+  const testWorldBasePillarCount = pillars.test_world.length;
+  const testWorldBaseMinimapCount = testWorldMinimapStructures.length;
+
   return {
     overworldGroup,
     weiyangGroup,
     changleGroup,
+    testWorldGroup,
+    testWorldBuiltGroup,
     colliders,
     pillars,
     waterZones,
     waterMeshes,
+    testWorldWaterZones: [],
+    testWorldWaterMeshes: [],
     interactables,
     lanternLights,
     lanternBulbs,
+    testWorldLanternLights: [],
+    testWorldLanternBulbs: [],
+    testWorldBaseColliderCount,
+    testWorldBasePillarCount,
+    testWorldBaseMinimapCount,
     cloudGroup,
     foliageMeshes,
     minimapStructures,
+    testWorldMinimapStructures,
   };
+}
+
+let testBuildSeq = 0;
+
+/**
+ * Unconditionally builds any normal-game structure inside the Test World at (x, z).
+ */
+export function buildStructureInTestWorld(
+  world: BuiltWorldData,
+  textures: ProceduralTexturePack,
+  structureId: string,
+  x: number,
+  z: number,
+  yaw = 0,
+): { ok: boolean; label: string } {
+  const parent = world.testWorldBuiltGroup;
+  const colliders = world.colliders.test_world;
+  const pillars = world.pillars.test_world;
+  const minimap = world.testWorldMinimapStructures;
+  const seq = ++testBuildSeq;
+
+  const snapRot = Math.round(yaw / (Math.PI * 0.5)) * (Math.PI * 0.5);
+  const rotated90 = Math.abs(Math.sin(snapRot)) > 0.7;
+
+  const wallMat = new THREE.MeshStandardMaterial({ map: textures.rammedEarth, roughness: 0.88 });
+  const palaceWallMat = new THREE.MeshStandardMaterial({ color: 0x8b271e, roughness: 0.7 });
+  const capMat = new THREE.MeshStandardMaterial({ map: textures.roofTiles, roughness: 0.65 });
+
+  const addTree = (tx: number, tz: number, isFruit: boolean) => {
+    const g = new THREE.Group();
+    g.position.set(tx, 0, tz);
+    const trunkMat = new THREE.MeshStandardMaterial({ map: textures.woodGrain, roughness: 0.88 });
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.38, 2.8, 8), trunkMat);
+    trunk.position.y = 1.4;
+    trunk.castShadow = true;
+    g.add(trunk);
+
+    if (isFruit) {
+      const fruitLeafMat = new THREE.MeshStandardMaterial({ color: 0x4b7738, roughness: 0.76 });
+      const fruitMat = new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.35 });
+      const clusters: [number, number, number, number][] = [
+        [0, 3.25, 0, 1.3],
+        [-0.85, 2.95, 0.45, 0.95],
+        [0.85, 3.0, -0.35, 1.0],
+        [0.15, 3.85, 0.2, 0.88],
+      ];
+      for (const [cx, cy, cz, cr] of clusters) {
+        const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(cr, 0), fruitLeafMat);
+        crown.position.set(cx, cy, cz);
+        crown.castShadow = true;
+        g.add(crown);
+      }
+      for (let f = 0; f < 6; f++) {
+        const ang = (f / 6) * Math.PI * 2;
+        const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), fruitMat);
+        fruit.position.set(Math.cos(ang) * 1.38, 2.7 + (f % 2) * 0.55, Math.sin(ang) * 1.38);
+        g.add(fruit);
+      }
+    } else {
+      const pineLeafMat = new THREE.MeshStandardMaterial({ color: 0x365b33, roughness: 0.8 });
+      const c1 = new THREE.Mesh(new THREE.ConeGeometry(1.75, 2.4, 8), pineLeafMat);
+      c1.position.y = 3.0;
+      c1.castShadow = true;
+      const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.3, 2.0, 8), pineLeafMat);
+      c2.position.y = 4.3;
+      c2.castShadow = true;
+      g.add(c1, c2);
+    }
+
+    parent.add(g);
+    pillars.push({ x: tx, z: tz, radius: 0.45, minY: 0, maxY: 3 });
+    minimap.push({ x: tx, z: tz, w: 1.8, d: 1.8, color: isFruit ? '#4d7c0f' : '#15803d' });
+    world.interactables.push({
+      id: `test_tree_${seq}_${Math.round(tx)}_${Math.round(tz)}`,
+      zone: 'test_world',
+      type: isFruit ? 'fruit_tree' : 'tree',
+      label: isFruit ? '採摘關中鮮果（按 G）' : '砍伐樹木取得薪柴（按 G）',
+      x: tx,
+      y: 0,
+      z: tz,
+      radius: 2.8,
+      mesh: g,
+      harvestCooldown: 0,
+    });
+  };
+
+  const addLantern = (lx: number, lz: number, withLight: boolean) => {
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x3b2214, roughness: 0.7 });
+    const bulbMat = new THREE.MeshStandardMaterial({
+      color: 0xffd28a,
+      emissive: 0xff8c24,
+      emissiveIntensity: 0.45,
+      roughness: 0.4,
+    });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 3.2, 8), postMat);
+    post.position.set(lx, 1.6, lz);
+    parent.add(post);
+
+    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.55, 8), bulbMat);
+    bulb.position.set(lx, 3.2, lz);
+    parent.add(bulb);
+    world.testWorldLanternBulbs.push(bulb);
+
+    if (withLight && world.testWorldLanternLights.length < 4) {
+      const pt = new THREE.PointLight(0xff9c3b, 0, 22, 1.8);
+      pt.position.set(lx, 3.4, lz);
+      parent.add(pt);
+      world.testWorldLanternLights.push(pt);
+    }
+    minimap.push({ x: lx, z: lz, w: 0.9, d: 0.9, color: '#fbbf24' });
+  };
+
+  const addGateTower = (gx: number, gz: number) => {
+    const gateTower = buildHanBuilding({
+      x: gx,
+      z: gz,
+      w: 13.5,
+      d: 5.2,
+      wallH: 4.2,
+      roofH: 3.1,
+      style: 'palace',
+      textures,
+      colliders: [],
+      pillars: [],
+      minimapStructures: minimap,
+      label: '長安南門',
+      baseYOverride: 0,
+    });
+    gateTower.position.y = 5.4;
+    parent.add(gateTower);
+    for (const bx of [-5.6, 5.6]) {
+      const bastion = new THREE.Mesh(new THREE.BoxGeometry(2.6, 5.8, 4.4), wallMat);
+      bastion.position.set(gx + bx, 2.9, gz);
+      bastion.castShadow = true;
+      parent.add(bastion);
+      colliders.push({
+        minX: gx + bx - 1.3,
+        maxX: gx + bx + 1.3,
+        minY: 0,
+        maxY: 5.8,
+        minZ: gz - 2.2,
+        maxZ: gz + 2.2,
+        climbable: true,
+      });
+    }
+  };
+
+  if (structureId === 'tree_pine') {
+    addTree(x, z, false);
+    return { ok: true, label: '關中松樹' };
+  }
+
+  if (structureId === 'tree_fruit') {
+    addTree(x, z, true);
+    return { ok: true, label: '關中果樹' };
+  }
+
+  if (structureId === 'lantern') {
+    addLantern(x, z, true);
+    return { ok: true, label: '長安街燈' };
+  }
+
+  if (structureId === 'stove') {
+    const st = buildCookingStove(x, z, textures, 0);
+    parent.add(st);
+    colliders.push({
+      minX: x - 0.85,
+      maxX: x + 0.85,
+      minY: 0,
+      maxY: 1.0,
+      minZ: z - 0.6,
+      maxZ: z + 0.6,
+      climbable: false,
+    });
+    minimap.push({ x, z, w: 1.8, d: 1.3, color: '#ea580c' });
+    world.interactables.push({
+      id: `test_stove_${seq}`,
+      zone: 'test_world',
+      type: 'stove',
+      label: '使用漢式灶台烹煮（按 G）',
+      x,
+      y: 0,
+      z,
+      radius: 2.8,
+      mesh: st,
+    });
+    return { ok: true, label: '漢式灶台' };
+  }
+
+  if (structureId === 'city_wall') {
+    addWallSegment({
+      parent,
+      x,
+      z,
+      w: rotated90 ? 2.6 : 16,
+      d: rotated90 ? 16 : 2.6,
+      h: 6.2,
+      material: wallMat,
+      capMaterial: capMat,
+      colliders,
+      minimapStructures: minimap,
+      climbable: true,
+      eaveBlock: false,
+      tag: 'wall',
+      baseYOverride: 0,
+    });
+    return { ok: true, label: '長安城牆段' };
+  }
+
+  if (structureId === 'palace_wall') {
+    addWallSegment({
+      parent,
+      x,
+      z,
+      w: rotated90 ? 1.6 : 16,
+      d: rotated90 ? 16 : 1.6,
+      h: 4.4,
+      material: palaceWallMat,
+      capMaterial: capMat,
+      colliders,
+      minimapStructures: minimap,
+      climbable: true,
+      eaveBlock: false,
+      tag: 'palace_wall',
+      baseYOverride: 0,
+    });
+    return { ok: true, label: '皇宮朱牆段' };
+  }
+
+  if (structureId === 'house') {
+    const b = buildHanBuilding({
+      x,
+      z,
+      w: 8.4,
+      d: 6.2,
+      wallH: 3.2,
+      roofH: 1.9,
+      rotY: snapRot,
+      style: 'house',
+      textures,
+      colliders,
+      pillars,
+      minimapStructures: minimap,
+      label: '長安民宅',
+      baseYOverride: 0,
+    });
+    parent.add(b);
+    return { ok: true, label: '長安民宅' };
+  }
+
+  if (structureId === 'shop') {
+    const b = buildHanBuilding({
+      x,
+      z,
+      w: 8.6,
+      d: 6.0,
+      wallH: 3.3,
+      roofH: 2.0,
+      rotY: snapRot,
+      style: 'shop',
+      textures,
+      colliders,
+      pillars,
+      minimapStructures: minimap,
+      label: '西市商店',
+      hasPorchPillars: true,
+      baseYOverride: 0,
+    });
+    parent.add(b);
+    const doorOff = 4.2;
+    const dx = Math.sin(snapRot) * doorOff;
+    const dz = Math.cos(snapRot) * doorOff;
+    world.interactables.push({
+      id: `test_shop_${seq}`,
+      zone: 'test_world',
+      type: 'shop',
+      label: '長安西市商店（按 G 開啟）',
+      x: x + dx,
+      y: 0,
+      z: z + dz,
+      radius: 3.4,
+    });
+    return { ok: true, label: '西市商店' };
+  }
+
+  if (structureId === 'yamen') {
+    const b = buildHanBuilding({
+      x,
+      z,
+      w: 11.0,
+      d: 6.6,
+      wallH: 3.8,
+      roofH: 2.4,
+      rotY: snapRot,
+      style: 'yamen',
+      textures,
+      colliders,
+      pillars,
+      minimapStructures: minimap,
+      label: '縣衙官府',
+      hasPorchPillars: true,
+      baseYOverride: 0,
+    });
+    parent.add(b);
+    return { ok: true, label: '縣衙官府' };
+  }
+
+  if (structureId === 'palace_weiyang' || structureId === 'palace_changle') {
+    const isWeiyang = structureId === 'palace_weiyang';
+    const b = buildHanBuilding({
+      x,
+      z,
+      w: isWeiyang ? 18 : 16,
+      d: isWeiyang ? 11 : 10.5,
+      wallH: isWeiyang ? 5.4 : 5.0,
+      roofH: isWeiyang ? 3.4 : 3.1,
+      style: 'palace',
+      textures,
+      colliders,
+      pillars,
+      minimapStructures: minimap,
+      label: isWeiyang ? '未央宮' : '長樂宮',
+      hasPorchPillars: true,
+      baseYOverride: 0,
+    });
+    parent.add(b);
+    world.interactables.push({
+      id: `test_palace_${seq}`,
+      zone: 'test_world',
+      type: 'palace_door',
+      targetZone: isWeiyang ? 'weiyang_interior' : 'changle_interior',
+      label: isWeiyang ? '進入未央宮大殿（按 G）' : '進入長樂宮大殿（按 G）',
+      x,
+      y: 0,
+      z: z + (isWeiyang ? 6.8 : 6.5),
+      radius: 3.4,
+    });
+    return { ok: true, label: isWeiyang ? '未央宮大殿' : '長樂宮大殿' };
+  }
+
+  if (structureId === 'gate_tower') {
+    addGateTower(x, z);
+    return { ok: true, label: '長安南門城樓' };
+  }
+
+  if (structureId === 'bridge_stream') {
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: 0x2c6f82,
+      roughness: 0.16,
+      metalness: 0.22,
+      transparent: true,
+      opacity: 0.84,
+    });
+    const streamW = 30;
+    const streamD = 8.5;
+    const waterMesh = new THREE.Mesh(new THREE.PlaneGeometry(streamW, streamD), waterMat);
+    waterMesh.rotation.x = -Math.PI / 2;
+    waterMesh.position.set(x, 0.05, z);
+    parent.add(waterMesh);
+    world.testWorldWaterMeshes.push(waterMesh);
+    world.testWorldWaterZones.push({
+      minX: x - streamW / 2,
+      maxX: x + streamW / 2,
+      minZ: z - streamD / 2,
+      maxZ: z + streamD / 2,
+      surfaceY: 0.55,
+    });
+
+    const bridgeMat = new THREE.MeshStandardMaterial({ map: textures.stoneRoad, roughness: 0.82 });
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.45, streamD + 1.2), bridgeMat);
+    deck.position.set(x, 0.65, z);
+    deck.receiveShadow = true;
+    deck.castShadow = true;
+    parent.add(deck);
+    for (const sx of [-3.35, 3.35]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.85, streamD + 1.2), bridgeMat);
+      rail.position.set(x + sx, 1.25, z);
+      parent.add(rail);
+    }
+    colliders.push({
+      minX: x - 3.6,
+      maxX: x + 3.6,
+      minY: 0,
+      maxY: 0.88,
+      minZ: z - (streamD + 1.2) / 2,
+      maxZ: z + (streamD + 1.2) / 2,
+      climbable: false,
+      tag: 'bridge',
+    });
+    minimap.push({ x, z, w: streamW, d: streamD, color: '#255c70' });
+    minimap.push({ x, z, w: 7.2, d: streamD + 1.2, color: '#b8a990' });
+    return { ok: true, label: '石拱橋與溪流' };
+  }
+
+  if (structureId === 'changan_city') {
+    const cx = THREE.MathUtils.clamp(x, -68, 68);
+    const cz = THREE.MathUtils.clamp(z, -72, 72);
+
+    const addRoad = (rx: number, rz: number, w: number, d: number) => {
+      const roadTex = textures.stoneRoad.clone();
+      roadTex.needsUpdate = true;
+      roadTex.repeat.set(Math.max(1, w / 4), Math.max(1, d / 4));
+      const mat = new THREE.MeshStandardMaterial({
+        map: roadTex,
+        bumpMap: textures.stoneBump,
+        bumpScale: 0.04,
+        roughness: 0.85,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      });
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(cx + rx, 0.04, cz + rz);
+      m.receiveShadow = true;
+      parent.add(m);
+      minimap.push({ x: cx + rx, z: cz + rz, w, d, color: '#9c8b73' });
+    };
+
+    // Roads inside Chang'an
+    addRoad(0, -2, 8, 74);
+    addRoad(0, 6, 84, 7);
+    addRoad(0, 20, 74, 5.5);
+    addRoad(0, -10, 52, 9);
+
+    // Outer Chang'an City Walls + South Gate Tower
+    addWallSegment({ parent, x: cx - 23.5, z: cz + 33, w: 38, d: 2.6, h: 6.2, material: wallMat, capMaterial: capMat, colliders, minimapStructures: minimap, baseYOverride: 0 });
+    addWallSegment({ parent, x: cx + 23.5, z: cz + 33, w: 38, d: 2.6, h: 6.2, material: wallMat, capMaterial: capMat, colliders, minimapStructures: minimap, baseYOverride: 0 });
+    addGateTower(cx, cz + 33);
+
+    addWallSegment({ parent, x: cx - 23.5, z: cz - 37, w: 38, d: 2.6, h: 6.2, material: wallMat, capMaterial: capMat, colliders, minimapStructures: minimap, baseYOverride: 0 });
+    addWallSegment({ parent, x: cx + 23.5, z: cz - 37, w: 38, d: 2.6, h: 6.2, material: wallMat, capMaterial: capMat, colliders, minimapStructures: minimap, baseYOverride: 0 });
+    addWallSegment({ parent, x: cx - 42, z: cz - 17, w: 2.6, d: 39, h: 6.2, material: wallMat, capMaterial: capMat, colliders, minimapStructures: minimap, baseYOverride: 0 });
+    addWallSegment({ parent, x: cx - 42, z: cz + 22, w: 2.6, d: 23, h: 6.2, material: wallMat, capMaterial: capMat, colliders, minimapStructures: minimap, baseYOverride: 0 });
+    addWallSegment({ parent, x: cx + 42, z: cz - 17, w: 2.6, d: 39, h: 6.2, material: wallMat, capMaterial: capMat, colliders, minimapStructures: minimap, baseYOverride: 0 });
+    addWallSegment({ parent, x: cx + 42, z: cz + 22, w: 2.6, d: 23, h: 6.2, material: wallMat, capMaterial: capMat, colliders, minimapStructures: minimap, baseYOverride: 0 });
+
+    // Palace Inner Walls
+    addWallSegment({ parent, x: cx - 22, z: cz - 14.5, w: 36, d: 1.6, h: 4.4, material: palaceWallMat, capMaterial: capMat, colliders, minimapStructures: minimap, climbable: true, eaveBlock: false, tag: 'palace_wall', baseYOverride: 0 });
+    addWallSegment({ parent, x: cx + 22, z: cz - 14.5, w: 36, d: 1.6, h: 4.4, material: palaceWallMat, capMaterial: capMat, colliders, minimapStructures: minimap, climbable: true, eaveBlock: false, tag: 'palace_wall', baseYOverride: 0 });
+
+    // Weiyang & Changle Palaces
+    parent.add(buildHanBuilding({
+      x: cx - 14,
+      z: cz - 26,
+      w: 18,
+      d: 11,
+      wallH: 5.4,
+      roofH: 3.4,
+      style: 'palace',
+      textures,
+      colliders,
+      pillars,
+      minimapStructures: minimap,
+      label: '未央宮',
+      hasPorchPillars: true,
+      baseYOverride: 0,
+    }));
+    world.interactables.push({
+      id: `test_city_weiyang_${seq}`,
+      zone: 'test_world',
+      type: 'palace_door',
+      targetZone: 'weiyang_interior',
+      label: '進入未央宮大殿（按 G）',
+      x: cx - 14,
+      y: 0,
+      z: cz - 19.2,
+      radius: 3.4,
+    });
+
+    parent.add(buildHanBuilding({
+      x: cx + 16,
+      z: cz - 26,
+      w: 16,
+      d: 10.5,
+      wallH: 5.0,
+      roofH: 3.1,
+      style: 'palace',
+      textures,
+      colliders,
+      pillars,
+      minimapStructures: minimap,
+      label: '長樂宮',
+      hasPorchPillars: true,
+      baseYOverride: 0,
+    }));
+    world.interactables.push({
+      id: `test_city_changle_${seq}`,
+      zone: 'test_world',
+      type: 'palace_door',
+      targetZone: 'changle_interior',
+      label: '進入長樂宮大殿（按 G）',
+      x: cx + 16,
+      y: 0,
+      z: cz - 19.5,
+      radius: 3.4,
+    });
+
+    // Chang'an Urban Blocks
+    const cityBlocks: { x: number; z: number; w: number; d: number; style: 'house' | 'shop' | 'yamen'; label?: string; porch?: boolean }[] = [
+      { x: 9.2, z: 26.8, w: 8.6, d: 6.4, style: 'house' },
+      { x: 18.2, z: 26.8, w: 8.4, d: 6.4, style: 'house' },
+      { x: 27.0, z: 26.8, w: 8.4, d: 6.4, style: 'house' },
+      { x: 35.4, z: 26.8, w: 7.4, d: 6.4, style: 'house' },
+      { x: 8.8, z: 13.4, w: 7.4, d: 5.8, style: 'house' },
+      { x: 16.8, z: 13.4, w: 8.0, d: 5.8, style: 'house', label: '住屋', porch: true },
+      { x: 25.2, z: 13.4, w: 8.0, d: 5.8, style: 'house' },
+      { x: 33.4, z: 13.4, w: 7.6, d: 5.8, style: 'house' },
+      { x: 9.2, z: -1.6, w: 8.4, d: 6.2, style: 'house' },
+      { x: 18.0, z: -1.6, w: 8.4, d: 6.2, style: 'house' },
+      { x: 26.8, z: -1.6, w: 8.4, d: 6.2, style: 'house' },
+      { x: 35.2, z: -1.6, w: 7.6, d: 6.2, style: 'house' },
+      { x: -9.2, z: 26.8, w: 8.6, d: 6.4, style: 'house' },
+      { x: -18.2, z: 26.8, w: 8.4, d: 6.4, style: 'house' },
+      { x: -27.0, z: 26.8, w: 8.4, d: 6.4, style: 'house' },
+      { x: -35.4, z: 26.8, w: 7.4, d: 6.4, style: 'house' },
+      { x: -9.2, z: 13.4, w: 8.2, d: 5.8, style: 'house' },
+      { x: -20.5, z: 13.0, w: 11.4, d: 6.8, style: 'yamen', label: '長安縣衙', porch: true },
+      { x: -32.8, z: 13.4, w: 9.2, d: 5.8, style: 'house' },
+      { x: -9.2, z: -1.6, w: 8.6, d: 6.0, style: 'shop', label: '西市商店', porch: true },
+      { x: -18.2, z: -1.6, w: 8.4, d: 6.0, style: 'house' },
+      { x: -27.0, z: -1.6, w: 8.4, d: 6.0, style: 'house' },
+      { x: -35.2, z: -1.6, w: 7.6, d: 6.0, style: 'house' },
+    ];
+    for (const h of cityBlocks) {
+      parent.add(buildHanBuilding({
+        x: cx + h.x,
+        z: cz + h.z,
+        w: h.w,
+        d: h.d,
+        wallH: h.style === 'yamen' ? 3.8 : 3.2,
+        roofH: h.style === 'yamen' ? 2.4 : 1.9,
+        style: h.style,
+        textures,
+        colliders,
+        pillars,
+        minimapStructures: minimap,
+        label: h.label,
+        hasPorchPillars: Boolean(h.porch),
+        baseYOverride: 0,
+      }));
+    }
+
+    // Home Stove & Shop interactables inside built city
+    const stove = buildCookingStove(cx + 19.8, cz + 17.4, textures, 0);
+    parent.add(stove);
+    world.interactables.push({
+      id: `test_city_stove_${seq}`,
+      zone: 'test_world',
+      type: 'stove',
+      label: '使用住屋灶台烹煮（按 G）',
+      x: cx + 19.8,
+      y: 0,
+      z: cz + 17.4,
+      radius: 2.8,
+      mesh: stove,
+    });
+    world.interactables.push({
+      id: `test_city_shop_${seq}`,
+      zone: 'test_world',
+      type: 'shop',
+      label: '長安西市商店（按 G 開啟）',
+      x: cx - 9.2,
+      y: 0,
+      z: cz + 2.6,
+      radius: 3.4,
+    });
+
+    // Street lanterns along main avenues
+    const cityLanterns: [number, number][] = [
+      [-4.8, 28],
+      [4.8, 28],
+      [-4.8, 12],
+      [4.8, 12],
+      [-4.8, -6],
+      [4.8, -6],
+    ];
+    cityLanterns.forEach(([lx, lz], idx) => addLantern(cx + lx, cz + lz, idx < 2));
+
+    return { ok: true, label: '長安城（完整城池）' };
+  }
+
+  return { ok: false, label: structureId };
+}
+
+export function clearBuiltStructuresInTestWorld(world: BuiltWorldData): void {
+  while (world.testWorldBuiltGroup.children.length > 0) {
+    world.testWorldBuiltGroup.remove(world.testWorldBuiltGroup.children[0]);
+  }
+  world.colliders.test_world.length = world.testWorldBaseColliderCount;
+  world.pillars.test_world.length = world.testWorldBasePillarCount;
+  world.testWorldMinimapStructures.length = world.testWorldBaseMinimapCount;
+  world.testWorldWaterZones.length = 0;
+  world.testWorldWaterMeshes.length = 0;
+  world.testWorldLanternLights.length = 0;
+  world.testWorldLanternBulbs.length = 0;
+  world.interactables = world.interactables.filter(
+    (it) => it.zone !== 'test_world' || it.type === 'loot',
+  );
 }

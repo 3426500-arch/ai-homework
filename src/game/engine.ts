@@ -26,6 +26,7 @@ import {
   ITEMS,
   MAX_HP,
   REGIONS,
+  STRUCTURE_CATALOG,
   TIME_DIAL_COOLDOWN_SEC,
 } from './data';
 import {
@@ -73,7 +74,9 @@ import {
 } from './world/entities';
 import { createProceduralTextures, type ProceduralTexturePack } from './world/textures';
 import {
+  buildStructureInTestWorld,
   buildWesternHanWorld,
+  clearBuiltStructuresInTestWorld,
   groundHeightAt,
   type BuiltWorldData,
   type InteractablePoint,
@@ -101,7 +104,7 @@ export interface EngineCallbacks {
   onOpenShop: () => void;
   onDialogueChange: (dlg: DialogueState | null) => void;
   onScreenChange: (screen: GameScreen) => void;
-  onTogglePanel: (panel: 'backpack' | 'map' | 'menu' | 'quests' | 'elementWheel' | 'pause') => void;
+  onTogglePanel: (panel: 'backpack' | 'map' | 'menu' | 'quests' | 'elementWheel' | 'pause' | 'designer') => void;
   onElementChange: (el: ElementType) => void;
 }
 
@@ -146,6 +149,10 @@ export class HanGameEngine {
 
   // Game State
   public screen: GameScreen = 'title';
+  public isTestWorld = false;
+  public testPreventDeath = false;
+  private testActorSeq = 0;
+  private lastTestPalaceReturnPos: [number, number] | null = null;
   public playerName = '漢室游俠兒';
   public playerGender: Gender = '男';
   public uid = generateUid();
@@ -197,6 +204,7 @@ export class HanGameEngine {
   private isSprinting = false;
   private isClimbing = false;
   private isSwimming = false;
+  private isFlying = false;
   private walkCycleDist = 0;
   private swordSwingTimer = 0;
   private isDrawingBow = false;
@@ -208,12 +216,12 @@ export class HanGameEngine {
   private metalAuraTickAccum = 0;
   private decoyPos = new THREE.Vector3();
 
-  // Third-person camera state
+  // Diagonal Over-the-Shoulder Third-person camera state (斜肩視角)
   private camYaw = 0; // Behind player looking -Z (North)
-  private camPitch = 0.28;
-  private camDist = 7.4;
-  private camCurrentPos = new THREE.Vector3(0, 6, 70);
-  private camCurrentLook = new THREE.Vector3(0, 2, 50);
+  private camPitch = 0.24;
+  private camDist = 4.6;
+  private camCurrentPos = new THREE.Vector3(0.85, 4.2, 65);
+  private camCurrentLook = new THREE.Vector3(0.85, 1.5, 48);
   private isDraggingCam = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -222,6 +230,7 @@ export class HanGameEngine {
   // Input state
   private keysHeld = new Set<string>();
   private lastWPressTime = 0;
+  private lastSpacePressTime = 0;
   private elementWheelOpen = false;
   private modalBlockingMove = false;
   private chapterBanner: string | null = null;
@@ -318,6 +327,7 @@ export class HanGameEngine {
     this.scene.add(this.world.overworldGroup);
     this.scene.add(this.world.weiyangGroup);
     this.scene.add(this.world.changleGroup);
+    this.scene.add(this.world.testWorldGroup);
 
     // Player character rig & Yin decoy phantom
     this.playerRig = buildPlayerRig(this.textures.contactShadow);
@@ -433,10 +443,45 @@ export class HanGameEngine {
     this.addActor('farmer_1', 'farmer', 68, -9);
   }
 
+  private getActiveWorldGroup(): THREE.Group {
+    if (this.sceneZone === 'test_world') return this.world.testWorldGroup;
+    if (this.sceneZone === 'weiyang_interior') return this.world.weiyangGroup;
+    if (this.sceneZone === 'changle_interior') return this.world.changleGroup;
+    return this.world.overworldGroup;
+  }
+
+  private getTerrainHeightAt(x: number, z: number): number {
+    return this.sceneZone === 'overworld' ? groundHeightAt(x, z) : 0;
+  }
+
+  private clearAllActors(): void {
+    for (const a of this.actors) {
+      this.world.overworldGroup.remove(a.mesh);
+      this.world.overworldGroup.remove(a.contactShadow);
+      this.world.testWorldGroup.remove(a.mesh);
+      this.world.testWorldGroup.remove(a.contactShadow);
+    }
+    this.actors = [];
+  }
+
+  private clearTestWorldLoot(): void {
+    this.world.interactables = this.world.interactables.filter((item) => {
+      if (item.zone === 'test_world') {
+        if (item.mesh) this.world.testWorldGroup.remove(item.mesh);
+        return false;
+      }
+      return true;
+    });
+  }
+
   private addActor(id: string, kind: ActorKind, x: number, z: number): WorldActor {
     const actor = spawnWorldActor(id, kind, x, z, this.textures.contactShadow);
-    this.world.overworldGroup.add(actor.mesh);
-    this.world.overworldGroup.add(actor.contactShadow);
+    const y = this.getTerrainHeightAt(x, z);
+    actor.y = y;
+    actor.mesh.position.set(x, y, z);
+    actor.contactShadow.position.set(x, y + 0.02, z);
+    this.getActiveWorldGroup().add(actor.mesh);
+    this.getActiveWorldGroup().add(actor.contactShadow);
     this.actors.push(actor);
     return actor;
   }
@@ -607,6 +652,11 @@ export class HanGameEngine {
         this.callbacks.onTogglePanel('elementWheel');
         return;
       }
+      if (code === 'KeyT' && this.isTestWorld) {
+        e.preventDefault();
+        this.callbacks.onTogglePanel('designer');
+        return;
+      }
       if (code === kb.hotbarCycle) {
         e.preventDefault();
         this.cycleHotbar();
@@ -619,6 +669,15 @@ export class HanGameEngine {
       }
       if (code === kb.jump) {
         e.preventDefault();
+        if (this.isTestWorld && this.sceneZone === 'test_world' && !this.modalBlockingMove) {
+          const now = performance.now();
+          if (now - this.lastSpacePressTime < 320) {
+            this.lastSpacePressTime = 0;
+            this.toggleTestFlight();
+            return;
+          }
+          this.lastSpacePressTime = now;
+        }
         this.jumpBufferTimer = 0.14;
       }
       if (code === kb.climb) {
@@ -661,7 +720,7 @@ export class HanGameEngine {
       // Sprint ends once W is released
       this.isSprinting = false;
     }
-    if (code === this.keyBindings.jump && this.pvy > 2) {
+    if (code === this.keyBindings.jump && !this.isFlying && this.pvy > 2) {
       this.pvy *= 0.48;
     }
     if (code === this.keyBindings.attack && this.isDrawingBow) {
@@ -700,7 +759,7 @@ export class HanGameEngine {
     this.lastPointerY = e.clientY;
 
     this.camYaw -= dx * 0.0055;
-    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045, 0.06, 1.15);
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0045, -0.28, 1.15);
   };
 
   private handleMouseUp = (e: MouseEvent): void => {
@@ -718,8 +777,8 @@ export class HanGameEngine {
       const nextEl = ELEMENT_ORDER[(idx + dir + ELEMENT_ORDER.length) % ELEMENT_ORDER.length];
       this.setElement(nextEl);
     } else {
-      // Strict 3rd-person zoom range (never first-person!)
-      this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.006, 3.8, 14.5);
+      // Diagonal over-the-shoulder 3rd-person zoom range (never first-person!)
+      this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.006, 2.8, 10.5);
     }
   };
 
@@ -751,6 +810,11 @@ export class HanGameEngine {
   }
 
   public startNewGame(name: string, gender: Gender): void {
+    this.isTestWorld = false;
+    this.testPreventDeath = false;
+    this.isFlying = false;
+    this.lastSpacePressTime = 0;
+    this.lastTestPalaceReturnPos = null;
     this.playerName = name;
     this.playerGender = gender;
     this.uid = generateUid();
@@ -765,15 +829,225 @@ export class HanGameEngine {
     this.nightSealActive = false;
     this.stolenCount = 0;
     this.stolenItemsLog = [];
+    this.cooldowns = { normal: 0, power: 0, special: 0 };
+    this.primedSkill = null;
     this.playerCombat = createCombatant('player', MAX_HP);
-    this.sceneZone = 'overworld';
+    clearBuiltStructuresInTestWorld(this.world);
+    this.clearTestWorldLoot();
+    this.clearAllActors();
     this.switchSceneZone('overworld', 0, 60);
+    this.spawnInitialActors();
     this.playerYaw = Math.PI;
     this.camYaw = 0;
     this.timeOfDay = 10.5;
     this.setScreen('playing');
     this.syncCallbacksAll();
     this.showToast(`歡迎來到建元元年長安南郊，${name}！請沿大道拾取兵刃返回城內住屋。`);
+  }
+
+  public startTestWorld(): void {
+    this.isTestWorld = true;
+    this.testPreventDeath = false;
+    this.isFlying = false;
+    this.lastSpacePressTime = 0;
+    this.lastTestPalaceReturnPos = null;
+    this.playerName = '遊戲設計者';
+    this.playerGender = '男';
+    this.uid = generateUid();
+    this.coins = 0;
+    this.inventory = Array(INVENTORY_SIZE).fill(null);
+    this.hotbarSlotIndices = [0, 1, 2];
+    this.hotbarIndex = 0;
+    this.unlockedRegions = ['baling', 'changan', 'duling', 'huaili', 'weicheng'];
+    this.quests = createInitialQuests();
+    this.activeNavQuestId = null;
+    this.hasPalaceDecree = false;
+    this.nightSealActive = false;
+    this.stolenCount = 0;
+    this.stolenItemsLog = [];
+    this.cooldowns = { normal: 0, power: 0, special: 0 };
+    this.primedSkill = null;
+    this.freezeClicksNeeded = 0;
+    this.playerCombat = createCombatant('player', MAX_HP);
+    for (const ar of this.arrows) this.scene.remove(ar.mesh);
+    this.arrows = [];
+    clearBuiltStructuresInTestWorld(this.world);
+    this.clearTestWorldLoot();
+    this.clearAllActors();
+    this.switchSceneZone('test_world', 0, 14);
+    this.playerYaw = Math.PI;
+    this.camYaw = 0;
+    this.timeOfDay = 10.5;
+    this.setScreen('playing');
+    this.syncCallbacksAll();
+    this.showToast('已進入設計者「測試世界」！按 T 開啟控制台，連按兩下空白鍵可飛行。');
+  }
+
+  public toggleTestPreventDeath(): void {
+    if (!this.isTestWorld) return;
+    this.testPreventDeath = !this.testPreventDeath;
+    this.audio.playSkillCast(this.testPreventDeath ? 659.25 : 392);
+    this.showToast(
+      this.testPreventDeath
+        ? '【免死保護：已開啟】會受到傷害，生命值歸零時將立即回滿！'
+        : '【免死保護：已關閉】生命值歸零時將正常死亡。',
+    );
+    this.emitHudNow();
+  }
+
+  public designerTestDamage(amount = 500): void {
+    if (!this.isTestWorld) return;
+    this.playerCombat.hp = Math.max(0, this.playerCombat.hp - amount);
+    this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.35);
+    this.audio.playHitImpact(false);
+    this.showToast(`【設計者測試】承受 ${amount} 點傷害（目前 HP：${Math.ceil(this.playerCombat.hp)}/${MAX_HP}）`);
+    if (this.playerCombat.hp <= 0) {
+      this.triggerPlayerDeath();
+    } else {
+      this.emitHudNow();
+    }
+  }
+
+  public toggleTestFlight(): void {
+    if (!this.isTestWorld || this.sceneZone !== 'test_world') return;
+    this.isFlying = !this.isFlying;
+    if (this.isFlying) {
+      this.isClimbing = false;
+      this.grounded = false;
+      const floor = this.getSupportFloorY(this.px, this.pz, this.py);
+      if (this.py <= floor + 0.15) {
+        this.py = floor + 0.45;
+      }
+      this.pvy = 0;
+      this.audio.playSkillCast(587.33);
+      this.spawnBurst(this.px, this.py + 0.4, this.pz, 0x38bdf8, 12);
+      this.showToast('【飛行模式：開啟】空白鍵上升、Shift / C 下降，連按兩下空白鍵降落');
+    } else {
+      this.pvy = 0;
+      this.audio.playSkillCast(392);
+      this.showToast('【飛行模式：關閉】正在降落');
+    }
+    this.emitHudNow();
+  }
+
+  public designerBuildStructure(structureId: string): void {
+    if (!this.isTestWorld || this.sceneZone !== 'test_world') return;
+    const blueprint = STRUCTURE_CATALOG.find((s) => s.id === structureId);
+    const dist = blueprint?.offsetDist ?? 10;
+
+    this.camera.getWorldDirection(_rayDir);
+    _rayDir.y = 0;
+    if (_rayDir.lengthSq() < 0.001) _rayDir.set(0, 0, -1);
+    _rayDir.normalize();
+
+    const bx = THREE.MathUtils.clamp(this.px + _rayDir.x * dist, -108, 108);
+    const bz = THREE.MathUtils.clamp(this.pz + _rayDir.z * dist, -108, 108);
+    const res = buildStructureInTestWorld(
+      this.world,
+      this.textures,
+      structureId,
+      bx,
+      bz,
+      this.playerYaw,
+    );
+    if (res.ok) {
+      this.audio.playSkillCast(523.25);
+      this.spawnBurst(bx, 1.2, bz, 0xfacc15, 18);
+      this.showToast(`【設計者】已在前方一鍵建造「${res.label}」！`);
+      this.emitHudNow();
+    }
+  }
+
+  public designerClearBuiltStructures(): void {
+    if (!this.isTestWorld) return;
+    clearBuiltStructuresInTestWorld(this.world);
+    this.audio.playHitImpact(false);
+    this.showToast('【設計者】已清除實驗世界內所有自建結構');
+    this.emitHudNow();
+  }
+
+  public designerGiveItem(itemId: string, count = 1, options?: { salted?: boolean }): void {
+    if (!this.isTestWorld) return;
+    const def = ITEMS[itemId];
+    if (!def) return;
+    this.giveItem(itemId, count, options);
+    this.audio.playPickup();
+    this.showToast(`【設計者】已獲取 ${options?.salted ? '加鹽' : ''}${def.name} ×${count}`);
+    this.emitHudNow();
+  }
+
+  public designerGiveAllItems(): void {
+    if (!this.isTestWorld) return;
+    for (const def of Object.values(ITEMS)) {
+      if (def.testWorldOnly) continue;
+      this.giveItem(def.id, 1);
+    }
+    this.audio.playPickup();
+    this.showToast('【設計者】已無條件獲取遊戲內所有正常物品 ×1');
+    this.emitHudNow();
+  }
+
+  public designerGiveCoins(amount: number): void {
+    if (!this.isTestWorld) return;
+    this.coins += amount;
+    this.audio.playPickup();
+    this.showToast(`【設計者】已增加 ${amount} 錢`);
+    this.emitHudNow();
+  }
+
+  public designerClearInventory(): void {
+    if (!this.isTestWorld) return;
+    this.inventory = Array(INVENTORY_SIZE).fill(null);
+    this.updateEquippedWeaponVisual();
+    this.callbacks.onInventoryChange([...this.inventory], [...this.hotbarSlotIndices] as [number, number, number]);
+    this.showToast('【設計者】已清空背包');
+    this.emitHudNow();
+  }
+
+  public designerFullHeal(): void {
+    if (!this.isTestWorld) return;
+    this.playerCombat.hp = MAX_HP;
+    this.playerCombat.effects = [];
+    this.freezeClicksNeeded = 0;
+    this.audio.playSkillCast(523.25);
+    this.showToast('【設計者】已回復滿血並清除異常狀態');
+    this.emitHudNow();
+  }
+
+  public designerSummonActor(kind: ActorKind, count = 1): void {
+    if (!this.isTestWorld || this.sceneZone !== 'test_world') return;
+    this.camera.getWorldDirection(_rayDir);
+    _rayDir.y = 0;
+    if (_rayDir.lengthSq() < 0.001) _rayDir.set(0, 0, -1);
+    _rayDir.normalize();
+    const rightX = -_rayDir.z;
+    const rightZ = _rayDir.x;
+
+    let summonedName = '';
+    for (let i = 0; i < count; i++) {
+      const spread = count === 1 ? 0 : (i - (count - 1) / 2) * 2.4;
+      const dist = 5.5 + (i % 2) * 1.2;
+      const sx = THREE.MathUtils.clamp(this.px + _rayDir.x * dist + rightX * spread, -110, 110);
+      const sz = THREE.MathUtils.clamp(this.pz + _rayDir.z * dist + rightZ * spread, -110, 110);
+      const actor = this.addActor(`test_actor_${++this.testActorSeq}`, kind, sx, sz);
+      summonedName = actor.name;
+      this.spawnBurst(sx, 0.8, sz, 0xfacc15, 10);
+    }
+    this.audio.playSkillCast(587.33);
+    this.showToast(`【設計者】已招喚 ${summonedName} ×${count}`);
+    this.emitHudNow();
+  }
+
+  public designerClearActors(): void {
+    if (!this.isTestWorld) return;
+    this.clearAllActors();
+    this.clearTestWorldLoot();
+    this.showToast('【設計者】已清除測試場上所有生物與掉落物');
+    this.emitHudNow();
+  }
+
+  public getActiveActorCount(): number {
+    return this.actors.filter((a) => !a.dead).length;
   }
 
   public exportSaveData(): SaveData {
@@ -804,6 +1078,7 @@ export class HanGameEngine {
   }
 
   public saveToLocalStorage(): void {
+    if (this.isTestWorld) return; // Designer test world never overwrites player's normal story save!
     try {
       localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(this.exportSaveData()));
     } catch {
@@ -824,6 +1099,11 @@ export class HanGameEngine {
       const raw = localStorage.getItem(SAVE_STORAGE_KEY);
       if (!raw) return false;
       const data = JSON.parse(raw) as SaveData;
+      this.isTestWorld = false;
+      this.testPreventDeath = false;
+      this.isFlying = false;
+      this.lastSpacePressTime = 0;
+      this.lastTestPalaceReturnPos = null;
       this.playerName = data.playerName || '漢室游俠兒';
       this.playerGender = data.playerGender || '男';
       this.uid = data.uid || generateUid();
@@ -849,7 +1129,14 @@ export class HanGameEngine {
         this.refreshCropVisuals();
       }
       const pos = data.playerPos || [0, 0, 60];
-      this.switchSceneZone(data.sceneZone || 'overworld', pos[0], pos[2]);
+      clearBuiltStructuresInTestWorld(this.world);
+      this.clearTestWorldLoot();
+      this.clearAllActors();
+      const targetZone = data.sceneZone === 'test_world' ? 'overworld' : (data.sceneZone || 'overworld');
+      this.switchSceneZone(targetZone, pos[0], pos[2]);
+      if (targetZone === 'overworld') {
+        this.spawnInitialActors();
+      }
       this.setScreen('playing');
       this.syncCallbacksAll();
       this.showToast('已載入先前存檔進度');
@@ -892,7 +1179,7 @@ export class HanGameEngine {
     this.inventory = res.inventory;
     // Auto-assign newly acquired weapon or food to an empty hotbar slot for effortless play
     const def = ITEMS[itemId];
-    if (def && (def.category === 'weapon' || def.heal)) {
+    if (def && (def.category === 'weapon' || def.heal || def.buildStructureId)) {
       const slotIdx = this.inventory.findIndex((s) => s?.itemId === itemId);
       if (slotIdx >= 0 && !this.hotbarSlotIndices.includes(slotIdx)) {
         for (let h = 0; h < 3; h++) {
@@ -960,6 +1247,9 @@ export class HanGameEngine {
       this.world.cloudGroup.visible = next.cloudsEnabled;
       const waterOp = next.waterClarity === 'high' ? 0.68 : next.waterClarity === 'medium' ? 0.82 : 0.94;
       for (const wm of this.world.waterMeshes) {
+        (wm.material as THREE.MeshStandardMaterial).opacity = waterOp;
+      }
+      for (const wm of this.world.testWorldWaterMeshes) {
         (wm.material as THREE.MeshStandardMaterial).opacity = waterOp;
       }
       const foliageVis = next.foliageDetail !== 'low';
@@ -1062,9 +1352,15 @@ export class HanGameEngine {
     this.freezeClicksNeeded = 0;
     this.stolenCount = 0;
     this.stolenItemsLog = [];
-    this.switchSceneZone('overworld', 16.8, 17.8); // Respawn at Chang'an home!
-    this.setScreen('playing');
-    this.showToast(`已於長安住屋復活（損失半數錢財 ${pen.lostCoins} 錢，背包物品完整保留）`);
+    if (this.isTestWorld) {
+      this.switchSceneZone('test_world', 0, 14);
+      this.setScreen('playing');
+      this.showToast(`已於測試世界原點復活（損失半數錢財 ${pen.lostCoins} 錢，背包物品完整保留）`);
+    } else {
+      this.switchSceneZone('overworld', 16.8, 17.8); // Respawn at Chang'an home!
+      this.setScreen('playing');
+      this.showToast(`已於長安住屋復活（損失半數錢財 ${pen.lostCoins} 錢，背包物品完整保留）`);
+    }
     this.emitHudNow();
   }
 
@@ -1167,7 +1463,7 @@ export class HanGameEngine {
     let hitTarget: WorldActor | null = null;
     let bestDist = 3.6;
 
-    if (this.sceneZone === 'overworld') {
+    if (this.sceneZone === 'overworld' || this.sceneZone === 'test_world') {
       for (const a of this.actors) {
         if (a.dead) continue;
         if (!a.hostile && !a.isAnimal) continue; // Friendly fire protection!
@@ -1315,7 +1611,7 @@ export class HanGameEngine {
 
   private spawnGroundLoot(itemId: string, label: string, x: number, z: number, count: number): void {
     const g = new THREE.Group();
-    const y = groundHeightAt(x, z);
+    const y = this.getTerrainHeightAt(x, z);
     g.position.set(x, y, z);
     const bag = new THREE.Mesh(
       new THREE.DodecahedronGeometry(0.24, 0),
@@ -1329,11 +1625,12 @@ export class HanGameEngine {
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.04;
     g.add(bag, ring);
-    this.world.overworldGroup.add(g);
+    const zone = this.sceneZone;
+    this.getActiveWorldGroup().add(g);
 
     this.world.interactables.push({
       id: `loot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      zone: 'overworld',
+      zone,
       type: 'loot',
       itemId,
       count,
@@ -1352,6 +1649,16 @@ export class HanGameEngine {
     if (!slot) return;
     const def = ITEMS[slot.itemId];
     if (!def) return;
+
+    // 0. Test-World-only one-click structure blueprint item (unconditional, unlimited reuse!)
+    if (def.buildStructureId) {
+      if (!this.isTestWorld || this.sceneZone !== 'test_world') {
+        this.showToast('此建造道具僅限於實驗世界使用！');
+        return;
+      }
+      this.designerBuildStructure(def.buildStructureId);
+      return;
+    }
 
     // 1. Night Seal usage
     if (slot.itemId === 'night_seal') {
@@ -1425,7 +1732,7 @@ export class HanGameEngine {
 
     if (target.type === 'loot' && target.itemId) {
       this.giveItem(target.itemId, target.count ?? 1);
-      if (target.mesh) this.world.overworldGroup.remove(target.mesh);
+      if (target.mesh) this.getActiveWorldGroup().remove(target.mesh);
       this.world.interactables = this.world.interactables.filter((i) => i.id !== target.id);
       this.audio.playPickup();
       this.showToast(`拾取了 ${ITEMS[target.itemId]?.name ?? target.itemId} ×${target.count ?? 1}`);
@@ -1503,6 +1810,12 @@ export class HanGameEngine {
     }
 
     if (target.type === 'palace_exit') {
+      if (this.isTestWorld) {
+        const ret = this.lastTestPalaceReturnPos ?? [0, 14];
+        this.switchSceneZone('test_world', ret[0], ret[1]);
+        this.showToast('已步出宮殿，返回設計者測試世界');
+        return;
+      }
       const exitX = this.sceneZone === 'weiyang_interior' ? -14 : 16;
       this.switchSceneZone('overworld', exitX, -18.5);
       this.showToast('已步出宮殿，返回長安皇城');
@@ -1536,9 +1849,12 @@ export class HanGameEngine {
 
   private tryEnterPalace(targetZone: SceneZone): void {
     const night = isNightHour(this.timeOfDay);
-    if (!night && !this.hasPalaceDecree) {
+    if (!this.isTestWorld && !night && !this.hasPalaceDecree) {
       this.showToast('白日無詔不得入宮！請先至長安縣衙推進第一章領取詔令，或待入夜後攀爬宮牆潛入。');
       return;
+    }
+    if (this.isTestWorld && this.sceneZone === 'test_world') {
+      this.lastTestPalaceReturnPos = [this.px, this.pz];
     }
     this.switchSceneZone(targetZone, 0, 14);
     this.audio.playDialogueChime();
@@ -1550,18 +1866,40 @@ export class HanGameEngine {
     this.world.overworldGroup.visible = zone === 'overworld';
     this.world.weiyangGroup.visible = zone === 'weiyang_interior';
     this.world.changleGroup.visible = zone === 'changle_interior';
-    this.rainMesh.visible = this.isRaining && zone === 'overworld';
+    this.world.testWorldGroup.visible = zone === 'test_world';
+    this.rainMesh.visible = this.isRaining && (zone === 'overworld' || zone === 'test_world');
 
     this.px = x;
     this.pz = z;
-    this.py = zone === 'overworld' ? groundHeightAt(x, z) : 0;
+    this.py = this.getTerrainHeightAt(x, z);
     this.pvx = 0;
     this.pvy = 0;
     this.pvz = 0;
     this.isClimbing = false;
+    if (zone !== 'test_world') {
+      this.isFlying = false;
+    }
     this.playerRig.root.position.set(this.px, this.py, this.pz);
-    this.camCurrentPos.set(this.px, this.py + 3.8, this.pz + 7.2);
-    this.camCurrentLook.set(this.px, this.py + 1.65, this.pz - 1.5);
+
+    const sinY = Math.sin(this.camYaw);
+    const cosY = Math.cos(this.camYaw);
+    const cosP = Math.cos(this.camPitch);
+    const sinP = Math.sin(this.camPitch);
+    const shoulderOffset = 0.85;
+    const anchorX = this.px + cosY * shoulderOffset;
+    const anchorY = this.py + 1.5;
+    const anchorZ = this.pz - sinY * shoulderOffset;
+
+    this.camCurrentPos.set(
+      anchorX + sinY * cosP * this.camDist,
+      anchorY + sinP * this.camDist + 0.35,
+      anchorZ + cosY * cosP * this.camDist,
+    );
+    this.camCurrentLook.set(
+      anchorX - sinY * 12,
+      anchorY - sinP * 8 + 0.08,
+      anchorZ - cosY * 12,
+    );
     this.camera.position.copy(this.camCurrentPos);
     this.camera.lookAt(this.camCurrentLook);
     this.emitHudNow();
@@ -1976,9 +2314,35 @@ export class HanGameEngine {
     }
   }
 
-  private triggerPlayerDeath(): void {
+  private triggerPlayerDeath(): boolean {
+    if (this.isTestWorld && this.testPreventDeath) {
+      this.playerCombat.hp = MAX_HP;
+      this.freezeClicksNeeded = 0;
+      for (const a of this.actors) {
+        if (!a.dead && (a.kind === 'xiuyi_envoy' || a.kind === 'xiuyi_chief')) {
+          const dx = a.x - this.px;
+          const dz = a.z - this.pz;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 2.6) {
+            const nx = dist > 0.01 ? dx / dist : 1;
+            const nz = dist > 0.01 ? dz / dist : 0;
+            a.x += nx * 3.2;
+            a.z += nz * 3.2;
+            a.attackCooldown = 1.5;
+            this.syncActorTransform(a);
+          }
+        }
+      }
+      this.audio.playSkillCast(659.25);
+      this.spawnBurst(this.px, this.py + 1.1, this.pz, 0x4ade80, 20);
+      this.showToast('【免死保護】生命值歸零，已立即回滿！');
+      this.emitHudNow();
+      return false;
+    }
+    this.isFlying = false;
     this.setScreen('dead');
     this.callbacks.onScreenChange('dead');
+    return true;
   }
 
   // --- Main Simulation & Software-WebGL Paced Render Loop ---
@@ -2100,27 +2464,31 @@ export class HanGameEngine {
     }
 
     if (this.playerCombat.hp <= 0) {
-      this.triggerPlayerDeath();
-      return;
+      if (this.triggerPlayerDeath()) return;
     }
 
-    // 4. Player Movement, Climbing, Swimming & Collisions
+    // 4. Player Movement, Flight, Climbing, Swimming & Collisions
     this.updatePlayerPhysics(dt);
 
     // 5. Night Xiuyi Patrol Spawner & Actor AI
     if (this.sceneZone === 'overworld') {
       this.updateNightPatrolSpawns();
       this.updateActors(dt);
+    } else if (this.sceneZone === 'test_world') {
+      this.updateActors(dt);
     }
 
     // 6. Arrows, Particles, Rain & Interactables
     this.updateArrows(dt);
+    if (this.playerCombat.hp <= 0) {
+      if (this.triggerPlayerDeath()) return;
+    }
     this.updateParticles(dt);
     this.updateRain(dt);
     this.updateNearestInteractable(dt);
     this.updateNavBeacon(dt);
 
-    // 7. Third-person Camera & Throttled HUD Sync (<= 10Hz)
+    // 7. Third-person Diagonal Over-the-Shoulder Camera & Throttled HUD Sync (<= 10Hz)
     this.updateCamera(dt);
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.1) {
@@ -2154,14 +2522,14 @@ export class HanGameEngine {
     if (this.weatherCheckTimer <= 0) {
       this.weatherCheckTimer = 60;
       this.isRaining = Math.random() < 0.2;
-      this.rainMesh.visible = this.isRaining && this.sceneZone === 'overworld';
+      this.rainMesh.visible = this.isRaining && (this.sceneZone === 'overworld' || this.sceneZone === 'test_world');
     }
   }
 
   private updateSkyAndLighting(dt: number): void {
     this.world.cloudGroup.rotation.y += dt * 0.005;
 
-    if (this.sceneZone !== 'overworld') {
+    if (this.sceneZone === 'weiyang_interior' || this.sceneZone === 'changle_interior') {
       this.scene.background = new THREE.Color(0x1b120e);
       if (this.scene.fog instanceof THREE.Fog) {
         this.scene.fog.color.setHex(0x1b120e);
@@ -2205,6 +2573,12 @@ export class HanGameEngine {
     for (const b of this.world.lanternBulbs) {
       (b.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.15 + nightGlow * 1.8;
     }
+    for (const pt of this.world.testWorldLanternLights) {
+      pt.intensity = nightGlow * 22;
+    }
+    for (const b of this.world.testWorldLanternBulbs) {
+      (b.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.15 + nightGlow * 1.8;
+    }
   }
 
   private updateSpoilageAndSwill(dt: number): void {
@@ -2230,6 +2604,30 @@ export class HanGameEngine {
     }
   }
 
+  private getSupportFloorY(x: number, z: number, currentY: number): number {
+    let floor = this.getTerrainHeightAt(x, z);
+    if (
+      this.sceneZone === 'overworld' &&
+      Math.abs(x) < 4.2 &&
+      ((z < -41.5 && z > -54.5) || (z > 63.5 && z < 73.5))
+    ) {
+      floor = Math.max(floor, 0.4);
+    }
+    for (const box of this.world.colliders[this.sceneZone]) {
+      if (
+        x >= box.minX - 0.32 &&
+        x <= box.maxX + 0.32 &&
+        z >= box.minZ - 0.32 &&
+        z <= box.maxZ + 0.32
+      ) {
+        if (box.tag === 'bridge' || currentY >= box.maxY - 0.35) {
+          floor = Math.max(floor, box.maxY);
+        }
+      }
+    }
+    return floor;
+  }
+
   private updatePlayerPhysics(dt: number): void {
     const kb = this.keyBindings;
 
@@ -2242,16 +2640,28 @@ export class HanGameEngine {
     // Swimming detection
     let inWater = false;
     let waterSurfY = -0.35;
-    if (this.sceneZone === 'overworld') {
-      for (const wz of this.world.waterZones) {
-        if (this.px >= wz.minX && this.px <= wz.maxX && this.pz >= wz.minZ && this.pz <= wz.maxZ) {
-          // Not swimming if walking on top of stone bridge!
-          const onBridge = Math.abs(this.px) < 4.2 && this.py >= 0.15;
-          if (!onBridge) {
-            inWater = true;
-            waterSurfY = wz.surfaceY;
+    if (!this.isFlying) {
+      if (this.sceneZone === 'overworld') {
+        for (const wz of this.world.waterZones) {
+          if (this.px >= wz.minX && this.px <= wz.maxX && this.pz >= wz.minZ && this.pz <= wz.maxZ) {
+            const onBridge = Math.abs(this.px) < 4.2 && this.py >= 0.15;
+            if (!onBridge) {
+              inWater = true;
+              waterSurfY = wz.surfaceY;
+            }
+            break;
           }
-          break;
+        }
+      } else if (this.sceneZone === 'test_world') {
+        for (const wz of this.world.testWorldWaterZones) {
+          if (this.px >= wz.minX && this.px <= wz.maxX && this.pz >= wz.minZ && this.pz <= wz.maxZ) {
+            const support = this.getSupportFloorY(this.px, this.pz, this.py);
+            if (support < wz.surfaceY) {
+              inWater = true;
+              waterSurfY = wz.surfaceY;
+            }
+            break;
+          }
         }
       }
     }
@@ -2268,7 +2678,7 @@ export class HanGameEngine {
     }
 
     // Climbing mode (C near wall)
-    if (this.isClimbing) {
+    if (this.isClimbing && !this.isFlying) {
       const wall = this.findNearbyClimbableWall();
       if (!wall) {
         this.isClimbing = false;
@@ -2292,8 +2702,9 @@ export class HanGameEngine {
             this.py = nextY;
           }
         } else if (moveForward < 0) {
-          this.py = Math.max(groundHeightAt(this.px, this.pz), this.py - climbSpeed * dt);
-          if (this.py <= groundHeightAt(this.px, this.pz) + 0.05) this.isClimbing = false;
+          const floor = this.getTerrainHeightAt(this.px, this.pz);
+          this.py = Math.max(floor, this.py - climbSpeed * dt);
+          if (this.py <= floor + 0.05) this.isClimbing = false;
         }
         if (this.jumpBufferTimer > 0) {
           this.jumpBufferTimer = 0;
@@ -2316,8 +2727,10 @@ export class HanGameEngine {
       slowTier,
       hasYangSpeedBuff: Boolean(hasStatus(this.playerCombat, 'yang_speed')),
     });
-    const baseWalkSpeed = 5.6;
-    const speed = baseWalkSpeed * speedMult;
+    const baseWalkSpeed = this.isFlying ? 12.5 : 5.6;
+    const speed = this.isFlying
+      ? baseWalkSpeed * (this.isSprinting && !this.isDrawingBow ? 1.72 : 1.0)
+      : baseWalkSpeed * speedMult;
 
     let movingMag = 0;
     if (moveForward !== 0 || moveRight !== 0) {
@@ -2347,8 +2760,9 @@ export class HanGameEngine {
     }
 
     // Apply horizontal motion & resolve strict solid wall + round pillar collisions
-    let nextX = THREE.MathUtils.clamp(this.px + this.pvx * dt, -92, 92);
-    let nextZ = THREE.MathUtils.clamp(this.pz + this.pvz * dt, -92, 92);
+    const worldBound = this.sceneZone === 'test_world' ? 118 : 92;
+    let nextX = THREE.MathUtils.clamp(this.px + this.pvx * dt, -worldBound, worldBound);
+    let nextZ = THREE.MathUtils.clamp(this.pz + this.pvz * dt, -worldBound, worldBound);
 
     // Daytime Palace Gate Guard barrier (unless holding decree or nighttime!)
     if (
@@ -2367,9 +2781,21 @@ export class HanGameEngine {
     this.px = resolved.x;
     this.pz = resolved.z;
 
-    // Vertical physics (gravity, coyote time, jump buffer, swimming buoyancy)
-    const floorY = this.sceneZone === 'overworld' ? groundHeightAt(this.px, this.pz) : 0;
-    if (this.isSwimming) {
+    // Vertical physics (Flight mode in Test World vs Gravity / Swimming)
+    const effectiveFloor = this.getSupportFloorY(this.px, this.pz, this.py);
+    if (this.isFlying && this.isTestWorld && this.sceneZone === 'test_world') {
+      let flyVy = 0;
+      if (!this.modalBlockingMove) {
+        if (this.keysHeld.has(kb.jump)) flyVy += 10.5;
+        if (this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') || this.keysHeld.has(kb.climb)) {
+          flyVy -= 10.5;
+        }
+      }
+      this.pvy = flyVy;
+      this.py = THREE.MathUtils.clamp(this.py + this.pvy * dt, effectiveFloor, 65);
+      this.grounded = false;
+      this.jumpBufferTimer = 0;
+    } else if (this.isSwimming) {
       this.py = THREE.MathUtils.damp(this.py, waterSurfY - 0.85, 6, dt);
       this.pvy = 0;
       this.grounded = true;
@@ -2389,13 +2815,6 @@ export class HanGameEngine {
 
       this.pvy -= 21 * dt;
       this.py += this.pvy * dt;
-
-      // Support walking on top of bridges or walls
-      const onBridge =
-        this.sceneZone === 'overworld' &&
-        Math.abs(this.px) < 4.2 &&
-        ((this.pz < -41.5 && this.pz > -54.5) || (this.pz > 63.5 && this.pz < 73.5));
-      const effectiveFloor = onBridge ? 0.4 : floorY;
 
       if (this.py <= effectiveFloor) {
         this.py = effectiveFloor;
@@ -2418,6 +2837,7 @@ export class HanGameEngine {
 
     // 1. Solid Building Wall AABBs (cannot pass through walls!)
     for (const box of this.world.colliders[this.sceneZone]) {
+      if (box.tag === 'bridge') continue;
       if (py >= box.maxY - 0.25) continue;
       if (x + r > box.minX && x - r < box.maxX && z + r > box.minZ && z - r < box.maxZ) {
         const penLeft = x + r - box.minX;
@@ -2452,7 +2872,19 @@ export class HanGameEngine {
     this.walkCycleDist += speedMag * dt * 1.45;
     const swing = speedMag > 0.2 ? Math.sin(this.walkCycleDist) * 0.65 : 0;
 
-    if (this.isSwimming) {
+    if (this.isFlying) {
+      const tilt = speedMag > 0.5 ? 0.34 : 0.08;
+      this.playerRig.bodyGroup.rotation.x = THREE.MathUtils.damp(this.playerRig.bodyGroup.rotation.x, tilt, 8, dt);
+      this.playerRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.leftLeg.rotation.x, 0.25, 8, dt);
+      this.playerRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.playerRig.rightLeg.rotation.x, 0.12, 8, dt);
+      this.playerRig.leftArm.rotation.x = this.isDrawingBow ? -1.4 : 0.45;
+      if (this.swordSwingTimer > 0) {
+        this.swordSwingTimer = Math.max(0, this.swordSwingTimer - dt);
+        this.playerRig.rightArm.rotation.x = -1.7 + (1 - this.swordSwingTimer / 0.28) * 2.2;
+      } else {
+        this.playerRig.rightArm.rotation.x = this.isDrawingBow ? -1.2 : 0.45;
+      }
+    } else if (this.isSwimming) {
       this.playerRig.bodyGroup.rotation.x = THREE.MathUtils.damp(this.playerRig.bodyGroup.rotation.x, 0.72, 8, dt);
       this.playerRig.leftArm.rotation.x = Math.sin(performance.now() * 0.007) * 0.9 - 0.8;
       this.playerRig.rightArm.rotation.x = -Math.sin(performance.now() * 0.007) * 0.9 - 0.8;
@@ -2517,8 +2949,8 @@ export class HanGameEngine {
         a.deathTimer -= dt;
         a.mesh.rotation.x = THREE.MathUtils.lerp(a.mesh.rotation.x, Math.PI * 0.48, dt * 8);
         if (a.deathTimer <= 0) {
-          this.world.overworldGroup.remove(a.mesh);
-          this.world.overworldGroup.remove(a.contactShadow);
+          this.getActiveWorldGroup().remove(a.mesh);
+          this.getActiveWorldGroup().remove(a.contactShadow);
           this.actors.splice(i, 1);
         }
         continue;
@@ -2705,9 +3137,10 @@ export class HanGameEngine {
   }
 
   private syncActorTransform(a: WorldActor): void {
-    a.x = THREE.MathUtils.clamp(a.x, -90, 90);
-    a.z = THREE.MathUtils.clamp(a.z, -90, 90);
-    a.y = groundHeightAt(a.x, a.z);
+    const bound = this.sceneZone === 'test_world' ? 115 : 90;
+    a.x = THREE.MathUtils.clamp(a.x, -bound, bound);
+    a.z = THREE.MathUtils.clamp(a.z, -bound, bound);
+    a.y = this.getTerrainHeightAt(a.x, a.z);
     a.mesh.position.set(a.x, a.y, a.z);
     a.mesh.rotation.y = a.yaw;
     a.contactShadow.position.set(a.x, a.y + 0.02, a.z);
@@ -2725,9 +3158,9 @@ export class HanGameEngine {
       ar.mesh.position.set(ar.x, ar.y, ar.z);
       ar.mesh.lookAt(ar.x + ar.vx, ar.y + ar.vy, ar.z + ar.vz);
 
-      let remove = ar.age > 4.5 || ar.y < groundHeightAt(ar.x, ar.z);
+      let remove = ar.age > 4.5 || ar.y < this.getTerrainHeightAt(ar.x, ar.z);
 
-      if (!remove && ar.fromPlayer && this.sceneZone === 'overworld') {
+      if (!remove && ar.fromPlayer && (this.sceneZone === 'overworld' || this.sceneZone === 'test_world')) {
         for (const a of this.actors) {
           if (a.dead || (!a.hostile && !a.isAnimal)) continue;
           if (Math.hypot(a.x - ar.x, a.z - ar.z) < 0.95 && Math.abs(a.y + 1.0 - ar.y) < 1.2) {
@@ -2842,7 +3275,7 @@ export class HanGameEngine {
     this.navBeaconMesh.visible = true;
     const bx = obj.targetPos[0];
     const bz = obj.targetPos[2];
-    const by = (this.sceneZone === 'overworld' ? groundHeightAt(bx, bz) : 0) + 3.4 + Math.sin(performance.now() * 0.004) * 0.35;
+    const by = this.getTerrainHeightAt(bx, bz) + 3.4 + Math.sin(performance.now() * 0.004) * 0.35;
     this.navBeaconMesh.position.set(bx, by, bz);
     this.navBeaconMesh.rotation.y += dt * 2.2;
   }
@@ -2855,10 +3288,10 @@ export class HanGameEngine {
   }
 
   private updateCamera(dt: number): void {
-    // Spec: strictly third-person; when drawing bow, lock behind player's right shoulder along crosshair aim!
-    const dist = this.isDrawingBow ? 3.2 : this.camDist;
-    const pitch = this.isDrawingBow ? THREE.MathUtils.clamp(this.camPitch, -0.2, 0.55) : this.camPitch;
-    const shoulderOffset = this.isDrawingBow ? 0.65 : 0;
+    // Diagonal Over-the-Shoulder Third-person view (斜肩視角); zooms slightly tighter when drawing bow
+    const dist = this.isDrawingBow ? 3.0 : this.camDist;
+    const pitch = this.isDrawingBow ? THREE.MathUtils.clamp(this.camPitch, -0.25, 0.55) : this.camPitch;
+    const shoulderOffset = this.isDrawingBow ? 0.72 : 0.85;
 
     const sinY = Math.sin(this.camYaw);
     const cosY = Math.cos(this.camYaw);
@@ -2866,17 +3299,17 @@ export class HanGameEngine {
     const sinP = Math.sin(pitch);
 
     const anchorX = this.px + cosY * shoulderOffset;
-    const anchorY = this.py + (this.isDrawingBow ? 1.55 : 1.45);
+    const anchorY = this.py + (this.isDrawingBow ? 1.55 : 1.5);
     const anchorZ = this.pz - sinY * shoulderOffset;
 
     _camGoal.set(
       anchorX + sinY * cosP * dist,
-      anchorY + sinP * dist + 0.6,
+      anchorY + sinP * dist + 0.35,
       anchorZ + cosY * cosP * dist,
     );
 
     // Keep camera above terrain
-    const camFloor = (this.sceneZone === 'overworld' ? groundHeightAt(_camGoal.x, _camGoal.z) : 0) + 0.6;
+    const camFloor = this.getTerrainHeightAt(_camGoal.x, _camGoal.z) + 0.6;
     if (_camGoal.y < camFloor) _camGoal.y = camFloor;
 
     // Swill > 300 dizzy irregular camera wobble!
@@ -2903,9 +3336,9 @@ export class HanGameEngine {
     );
 
     _camTarget.set(
-      anchorX - sinY * (this.isDrawingBow ? 12 : 1.5),
-      anchorY - (this.isDrawingBow ? sinP * 10 : -0.2),
-      anchorZ - cosY * (this.isDrawingBow ? 12 : 1.5),
+      anchorX - sinY * 12,
+      anchorY - sinP * 8 + 0.08,
+      anchorZ - cosY * 12,
     );
     this.camCurrentLook.lerp(_camTarget, k);
     this.camera.lookAt(this.camCurrentLook);
@@ -2930,7 +3363,7 @@ export class HanGameEngine {
 
     // Floating enemy health bars above heads
     const enemyBars: HudSnapshot['enemyBars'] = [];
-    if (this.sceneZone === 'overworld') {
+    if (this.sceneZone === 'overworld' || this.sceneZone === 'test_world') {
       for (const a of this.actors) {
         if (a.dead) continue;
         const dist = Math.hypot(a.x - this.px, a.z - this.pz);
@@ -2986,6 +3419,8 @@ export class HanGameEngine {
     if (swillPen.slowTier > 0) activeBuffLabels.push({ label: `餿水緩速${swillPen.slowTier}級`, color: '#84cc16' });
     if (swillPen.dizzy) activeBuffLabels.push({ label: '暈眩', color: '#eab308' });
     if (this.nightSealActive) activeBuffLabels.push({ label: '夜行符印', color: '#a78bfa' });
+    if (this.isFlying) activeBuffLabels.push({ label: '飛行中', color: '#38bdf8' });
+    if (this.isTestWorld && this.testPreventDeath) activeBuffLabels.push({ label: '免死保護', color: '#4ade80' });
     if (this.isSwimming) activeBuffLabels.push({ label: '游泳減速', color: '#38bdf8' });
     if (this.isClimbing) activeBuffLabels.push({ label: '攀爬中', color: '#fbbf24' });
     for (const ef of this.playerCombat.effects) {
@@ -3029,11 +3464,13 @@ export class HanGameEngine {
       playerGender: this.playerGender,
       regionId: region.id,
       regionName:
-        this.sceneZone === 'weiyang_interior'
-          ? '未央宮前殿'
-          : this.sceneZone === 'changle_interior'
-            ? '長樂宮正殿'
-            : region.name,
+        this.sceneZone === 'test_world'
+          ? '設計者實驗綠地'
+          : this.sceneZone === 'weiyang_interior'
+            ? '未央宮前殿'
+            : this.sceneZone === 'changle_interior'
+              ? '長樂宮正殿'
+              : region.name,
       sceneZone: this.sceneZone,
       timeOfDay: this.timeOfDay,
       isNight: isNightHour(this.timeOfDay),
@@ -3068,6 +3505,9 @@ export class HanGameEngine {
       coopPlayers: this.coopPlayers,
       timeDialCooldown: this.timeDialCooldown,
       teleportCooldown: this.teleportCooldown,
+      isTestWorld: this.isTestWorld,
+      isFlying: this.isFlying,
+      testPreventDeath: this.testPreventDeath,
     });
   }
 

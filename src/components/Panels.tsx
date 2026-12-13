@@ -728,11 +728,13 @@ export const DialogueBox: React.FC<DialogueBoxProps> = ({ dialogue, onAdvance })
 
 /* ================= ESC PAUSE & SAVE MODAL (EXACT 2 BUTTONS) ================= */
 interface PauseModalProps {
+  isTestWorld?: boolean;
   onResume: () => void;
   onSaveAndReturnTitle: () => void;
 }
 
 export const PauseSaveModal: React.FC<PauseModalProps> = ({
+  isTestWorld = false,
   onResume,
   onSaveAndReturnTitle,
 }) => {
@@ -756,7 +758,7 @@ export const PauseSaveModal: React.FC<PauseModalProps> = ({
             onClick={onSaveAndReturnTitle}
             className="w-full py-3 text-sm font-bold tracking-wider bg-[#2b2017] text-[#f5efe2] hover:bg-[#3d2e21] border border-[#c49a5c]/60 rounded cursor-pointer"
           >
-            儲存進度並跳回標題頁面
+            {isTestWorld ? '結束測試並跳回標題頁面' : '儲存進度並跳回標題頁面'}
           </button>
         </div>
       </div>
@@ -767,10 +769,15 @@ export const PauseSaveModal: React.FC<PauseModalProps> = ({
 /* ================= DEATH / EXECUTION MODAL ================= */
 interface DeathModalProps {
   coins: number;
+  isTestWorld?: boolean;
   onRespawn: () => void;
 }
 
-export const DeathModal: React.FC<DeathModalProps> = ({ coins, onRespawn }) => {
+export const DeathModal: React.FC<DeathModalProps> = ({
+  coins,
+  isTestWorld = false,
+  onRespawn,
+}) => {
   const lost = Math.floor(coins * 0.5);
   return (
     <div
@@ -780,7 +787,8 @@ export const DeathModal: React.FC<DeathModalProps> = ({ coins, onRespawn }) => {
       <div className="w-full max-w-md bg-[#1a1110] border-2 border-[#b91c1c] rounded-md p-8 text-center shadow-2xl">
         <h2 className="font-han-serif text-3xl font-bold text-[#f87171] mb-3">力竭身亡</h2>
         <p className="text-sm text-[#e7dcc8] mb-5 leading-relaxed">
-          你將於長安城內住屋復活。依規則損失所持半數錢財（<span className="text-[#facc15] tabular-nums">{lost} 錢</span>），背包內所有物品將完整保留。
+          {isTestWorld ? '你將於測試世界原點復活。' : '你將於長安城內住屋復活。'}
+          依規則損失所持半數錢財（<span className="text-[#facc15] tabular-nums">{lost} 錢</span>），背包內所有物品將完整保留。
         </p>
         <button
           type="button"
@@ -788,7 +796,7 @@ export const DeathModal: React.FC<DeathModalProps> = ({ coins, onRespawn }) => {
           onClick={onRespawn}
           className="px-7 py-3 text-sm font-bold tracking-widest bg-[#d9a74a] text-[#1a120b] hover:bg-[#e7ba61] rounded cursor-pointer"
         >
-          返回長安住屋復活
+          {isTestWorld ? '返回測試世界原點復活' : '返回長安住屋復活'}
         </button>
       </div>
     </div>

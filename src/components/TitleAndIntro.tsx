@@ -6,12 +6,14 @@ interface TitleScreenProps {
   hasSave: boolean;
   onStartNew: () => void;
   onContinue: () => void;
+  onEnterTestWorld: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   hasSave,
   onStartNew,
   onContinue,
+  onEnterTestWorld,
 }) => {
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-10 md:p-14">
@@ -131,6 +133,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               繼續旅途
             </button>
           )}
+
+          <button
+            type="button"
+            data-test-world="true"
+            onClick={onEnterTestWorld}
+            className="px-6 py-3 text-sm font-bold tracking-widest text-[#fde68a] bg-[rgba(42,24,20,0.9)] hover:bg-[rgba(63,36,30,0.96)] transition-colors rounded border border-[#d9a74a]/65 cursor-pointer whitespace-nowrap flex items-center justify-center gap-2"
+          >
+            <span>測試世界</span>
+            <span className="text-[10px] font-normal text-[#c49a5c]">設計者專用</span>
+          </button>
         </div>
       </div>
 

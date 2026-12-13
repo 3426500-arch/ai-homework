@@ -7,11 +7,14 @@ interface GameHudProps {
   hud: HudSnapshot;
   unlockedRegions: RegionId[];
   minimapStructures: BuiltWorldData['minimapStructures'];
+  testWorldMinimapStructures?: BuiltWorldData['testWorldMinimapStructures'];
   elementWheelOpen: boolean;
   onToggleQuests: () => void;
   onToggleMenu: () => void;
   onToggleBackpack: () => void;
   onToggleMap: () => void;
+  onToggleDesigner?: () => void;
+  onTogglePreventDeath?: () => void;
   onToggleElementWheel: () => void;
   onSelectElement: (el: ElementType) => void;
   onSkillClick: (slot: SkillSlot) => void;
@@ -49,11 +52,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   hud,
   unlockedRegions,
   minimapStructures,
+  testWorldMinimapStructures = [],
   elementWheelOpen,
   onToggleQuests,
   onToggleMenu,
   onToggleBackpack,
   onToggleMap,
+  onToggleDesigner,
+  onTogglePreventDeath,
   onToggleElementWheel,
   onSelectElement,
   onSkillClick,
@@ -87,7 +93,16 @@ export const GameHud: React.FC<GameHudProps> = ({
     ctx.fillStyle = '#0e0c0a';
     ctx.fillRect(0, 0, size, size);
 
-    if (hud.sceneZone !== 'overworld') {
+    if (hud.sceneZone === 'test_world') {
+      ctx.fillStyle = '#3b4a33';
+      ctx.fillRect(0, 0, size, size);
+      for (const s of testWorldMinimapStructures) {
+        const sx = half + (s.x - px) * scale;
+        const sy = half + (s.z - pz) * scale;
+        ctx.fillStyle = s.color;
+        ctx.fillRect(sx - (s.w * scale) / 2, sy - (s.d * scale) / 2, s.w * scale, s.d * scale);
+      }
+    } else if (hud.sceneZone !== 'overworld') {
       // Interior hall minimap
       ctx.fillStyle = '#47211a';
       ctx.fillRect(half - 34, half - 44, 68, 88);
@@ -170,7 +185,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     ctx.lineWidth = 1.2;
     ctx.stroke();
     ctx.restore();
-  }, [hud.playerPos, hud.playerYaw, hud.sceneZone, hud.navTarget, unlockedRegions, minimapStructures]);
+  }, [hud.playerPos, hud.playerYaw, hud.sceneZone, hud.navTarget, unlockedRegions, minimapStructures, testWorldMinimapStructures]);
 
   const hpRatio = Math.max(0, Math.min(1, hud.hp / hud.maxHp));
   const ghostRatio = Math.max(hpRatio, Math.min(1, ghostHpRef.current / hud.maxHp));
@@ -316,11 +331,63 @@ export const GameHud: React.FC<GameHudProps> = ({
           <span className="text-[9px] leading-none mt-0.5 font-bold drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">B</span>
         </button>
 
+        {hud.isTestWorld && onToggleDesigner && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleDesigner();
+            }}
+            aria-label="設計者控制台 (T)"
+            title="設計者控制台 (T)"
+            className="group w-11 h-11 rounded flex flex-col items-center justify-center bg-[rgba(217,167,74,0.34)] hover:bg-[rgba(217,167,74,0.55)] hover:shadow-[0_0_16px_rgba(250,204,21,0.85)] border border-[#facc15]/80 text-[#fef3c7] shadow-[inset_0_0_14px_rgba(16,12,8,0.45),0_2px_8px_rgba(0,0,0,0.4)] transition-all cursor-pointer"
+          >
+            <svg viewBox="0 0 24 24" className="w-5 h-5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+            </svg>
+            <span className="text-[9px] leading-none mt-0.5 font-bold drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">T</span>
+          </button>
+        )}
+
+        {hud.isTestWorld && onTogglePreventDeath && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTogglePreventDeath();
+            }}
+            aria-label="切換免死保護"
+            title={
+              hud.testPreventDeath
+                ? '免死保護已開啟：不會死亡，生命值歸零立即回滿（點擊切換）'
+                : '免死保護已關閉：生命值歸零正常死亡（點擊切換）'
+            }
+            className={`px-2.5 h-11 rounded flex flex-col items-center justify-center border text-[10px] font-bold leading-tight shadow-[0_2px_8px_rgba(0,0,0,0.4)] transition-all cursor-pointer ${
+              hud.testPreventDeath
+                ? 'bg-[rgba(20,83,45,0.82)] hover:bg-[rgba(22,101,52,0.92)] border-[#4ade80]/80 text-[#dcfce7]'
+                : 'bg-[rgba(127,29,29,0.78)] hover:bg-[rgba(153,27,27,0.9)] border-[#fca5a5]/70 text-[#fee2e2]'
+            }`}
+          >
+            <span>免死</span>
+            <span>{hud.testPreventDeath ? '開啟' : '關閉'}</span>
+          </button>
+        )}
+
         {/* Quiet inline player name & coin metadata (no pills!) */}
         <div className="ml-2 text-xs text-[#f5efe2] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] flex items-center gap-2">
           <span className="font-han-serif font-bold text-sm">{hud.playerName}</span>
           <span className="text-white/50">·</span>
           <span className="text-[#facc15] font-bold tabular-nums">{hud.coins} 錢</span>
+          {hud.isTestWorld && (
+            <>
+              <span className="text-white/50">·</span>
+              <span className="text-[#fde68a]">
+                {hud.isFlying ? '飛行中（空白升 / Shift·C 降 / 雙擊空白降落）' : '測試世界（雙擊空白鍵飛行）'}
+              </span>
+            </>
+          )}
           {hud.coopPlayers > 1 && (
             <>
               <span className="text-white/50">·</span>
@@ -501,7 +568,14 @@ export const GameHud: React.FC<GameHudProps> = ({
           })}
         </div>
         <div className="text-[11px] text-[#e7dcc8]/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
-          Z 切換快捷欄 · 右鍵進食/使用
+          {(() => {
+            const activeSlot = hud.hotbarItems[hud.hotbarIndex];
+            const activeDef = activeSlot ? ITEMS[activeSlot.itemId] : null;
+            if (hud.isTestWorld && activeDef?.buildStructureId) {
+              return `Z 切換快捷欄 · 右鍵一鍵建造「${activeDef.name}」`;
+            }
+            return 'Z 切換快捷欄 · 右鍵進食/使用';
+          })()}
         </div>
       </div>
 

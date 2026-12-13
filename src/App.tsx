@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CommonMenuK } from './components/CommonMenuK';
+import { DesignerPanel } from './components/DesignerPanel';
 import { GameHud } from './components/GameHud';
 import {
   BackpackModal,
@@ -35,7 +36,7 @@ import type {
   RegionId,
 } from './game/types';
 
-type ActiveOverlay = 'none' | 'backpack' | 'map' | 'quests' | 'stove' | 'shop';
+type ActiveOverlay = 'none' | 'backpack' | 'map' | 'quests' | 'stove' | 'shop' | 'designer';
 
 const INITIAL_HUD: HudSnapshot = {
   hp: MAX_HP,
@@ -75,6 +76,9 @@ const INITIAL_HUD: HudSnapshot = {
   coopPlayers: 1,
   timeDialCooldown: 0,
   teleportCooldown: 0,
+  isTestWorld: false,
+  isFlying: false,
+  testPreventDeath: false,
 };
 
 export default function App() {
@@ -174,6 +178,11 @@ export default function App() {
           });
           return;
         }
+        if (panel === 'designer') {
+          if (!engine.isTestWorld) return;
+          setOverlay((prev) => (prev === 'designer' ? 'none' : 'designer'));
+          return;
+        }
         setOverlay((prev) => (prev === panel ? 'none' : panel));
       },
     });
@@ -224,9 +233,18 @@ export default function App() {
     setScreen('playing');
   };
 
+  const handleEnterTestWorld = () => {
+    setOverlay('none');
+    setMenuKOpen(false);
+    setElementWheelOpen(false);
+    setDialogue(null);
+    engineRef.current?.startTestWorld();
+    setScreen('playing');
+  };
+
   const handleSaveAndReturnTitle = () => {
     engineRef.current?.saveToLocalStorage();
-    setHasSave(true);
+    setHasSave(HanGameEngine.hasSavedGame());
     setOverlay('none');
     setMenuKOpen(false);
     setElementWheelOpen(false);
@@ -259,6 +277,7 @@ export default function App() {
           hasSave={hasSave}
           onStartNew={handleStartNewFromTitle}
           onContinue={handleContinueSave}
+          onEnterTestWorld={handleEnterTestWorld}
         />
       )}
 
@@ -277,6 +296,7 @@ export default function App() {
           hud={hud}
           unlockedRegions={unlockedRegions}
           minimapStructures={engineRef.current?.world.minimapStructures ?? []}
+          testWorldMinimapStructures={engineRef.current?.world.testWorldMinimapStructures ?? []}
           elementWheelOpen={elementWheelOpen}
           onToggleQuests={() => setOverlay((o) => (o === 'quests' ? 'none' : 'quests'))}
           onToggleMenu={() => {
@@ -287,6 +307,11 @@ export default function App() {
           }}
           onToggleBackpack={() => setOverlay((o) => (o === 'backpack' ? 'none' : 'backpack'))}
           onToggleMap={() => setOverlay((o) => (o === 'map' ? 'none' : 'map'))}
+          onToggleDesigner={() => {
+            if (!hud.isTestWorld) return;
+            setOverlay((o) => (o === 'designer' ? 'none' : 'designer'));
+          }}
+          onTogglePreventDeath={() => engineRef.current?.toggleTestPreventDeath()}
           onToggleElementWheel={() => {
             setElementWheelOpen((v) => {
               if (!v) setMenuKOpen(false);
@@ -383,12 +408,37 @@ export default function App() {
         />
       )}
 
+      {screen === 'playing' && overlay === 'designer' && hud.isTestWorld && engineRef.current && (
+        <DesignerPanel
+          activeActorCount={engineRef.current.getActiveActorCount()}
+          coins={hud.coins}
+          preventDeath={hud.testPreventDeath}
+          isFlying={hud.isFlying}
+          onClose={() => setOverlay('none')}
+          onGiveItem={(id, qty, opts) => engineRef.current?.designerGiveItem(id, qty, opts)}
+          onGiveAllItems={() => engineRef.current?.designerGiveAllItems()}
+          onGiveCoins={(amt) => engineRef.current?.designerGiveCoins(amt)}
+          onClearInventory={() => engineRef.current?.designerClearInventory()}
+          onFullHeal={() => engineRef.current?.designerFullHeal()}
+          onTogglePreventDeath={() => engineRef.current?.toggleTestPreventDeath()}
+          onTestDamage={(amt) => engineRef.current?.designerTestDamage(amt)}
+          onToggleFlight={() => engineRef.current?.toggleTestFlight()}
+          onBuildStructure={(id) => engineRef.current?.designerBuildStructure(id)}
+          onClearBuiltStructures={() => engineRef.current?.designerClearBuiltStructures()}
+          onSummonActor={(kind, count) => engineRef.current?.designerSummonActor(kind, count)}
+          onClearActors={() => engineRef.current?.designerClearActors()}
+          onOpenStove={() => setOverlay('stove')}
+          onOpenShop={() => setOverlay('shop')}
+        />
+      )}
+
       {screen === 'playing' && dialogue && (
         <DialogueBox dialogue={dialogue} onAdvance={handleAdvanceDialogue} />
       )}
 
       {screen === 'paused' && (
         <PauseSaveModal
+          isTestWorld={hud.isTestWorld}
           onResume={handleResume}
           onSaveAndReturnTitle={handleSaveAndReturnTitle}
         />
@@ -397,6 +447,7 @@ export default function App() {
       {screen === 'dead' && (
         <DeathModal
           coins={hud.coins}
+          isTestWorld={hud.isTestWorld}
           onRespawn={() => {
             engineRef.current?.respawnAfterDeath();
             setScreen('playing');

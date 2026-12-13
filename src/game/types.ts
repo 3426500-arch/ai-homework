@@ -6,7 +6,7 @@ export type ElementType = 'metal' | 'wood' | 'water' | 'fire' | 'earth' | 'yin' 
 
 export type SkillSlot = 'normal' | 'power' | 'special';
 
-export type SceneZone = 'overworld' | 'weiyang_interior' | 'changle_interior';
+export type SceneZone = 'overworld' | 'weiyang_interior' | 'changle_interior' | 'test_world';
 
 export type RegionId = 'baling' | 'changan' | 'duling' | 'huaili' | 'weicheng';
 
@@ -22,6 +22,8 @@ export interface ItemDef {
   price?: number;
   weaponType?: 'sword' | 'bow';
   baseDamage?: number;
+  buildStructureId?: string;
+  testWorldOnly?: boolean;
   color: string;
   icon: string;
 }
@@ -234,6 +236,9 @@ export interface HudSnapshot {
   coopPlayers: number; // 1 = solo, >1 = co-op active
   timeDialCooldown: number;
   teleportCooldown: number;
+  isTestWorld: boolean;
+  isFlying: boolean;
+  testPreventDeath: boolean;
 }
 
 export interface SaveData {

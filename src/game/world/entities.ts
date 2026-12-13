@@ -15,6 +15,28 @@ export type ActorKind =
   | 'farmer'
   | 'palace_guard';
 
+export interface ActorCatalogEntry {
+  kind: ActorKind;
+  name: string;
+  category: 'animal' | 'enemy' | 'boss' | 'npc';
+  hp: number;
+  desc: string;
+}
+
+export const ACTOR_CATALOG: ActorCatalogEntry[] = [
+  { kind: 'chicken', name: '野雞', category: 'animal', hp: 80, desc: '受驚會逃跑，擊殺掉落生雞肉 ×1' },
+  { kind: 'rabbit', name: '山兔', category: 'animal', hp: 70, desc: '敏捷小型動物，擊殺掉落生兔肉 ×1' },
+  { kind: 'pig', name: '家豬', category: 'animal', hp: 160, desc: '中立家畜，擊殺掉落生豬肉 ×2' },
+  { kind: 'dog', name: '土狗', category: 'animal', hp: 140, desc: '跑速較快的動物，擊殺掉落生狗肉 ×1' },
+  { kind: 'cow', name: '耕牛', category: 'animal', hp: 280, desc: '高血量大型家畜，擊殺掉落生牛肉 ×2' },
+  { kind: 'bandit_sword', name: '槐里刀匪', category: 'enemy', hp: 320, desc: '近戰敵對山賊，揮刀可造成最高 150 點傷害' },
+  { kind: 'bandit_bow', name: '槐里弓匪', category: 'enemy', hp: 240, desc: '遠程風箏型山賊，拉距射擊造成 50 點傷害' },
+  { kind: 'xiuyi_envoy', name: '繡衣使者', category: 'enemy', hp: 420, desc: '高速追擊巡邏兵，無夜行符印時近身抓捕即處死' },
+  { kind: 'xiuyi_chief', name: '繡衣直指', category: 'boss', hp: 680, desc: '強敵首領，擊殺必掉落「夜行符印」' },
+  { kind: 'farmer', name: '杜陵農人', category: 'npc', hp: 300, desc: '田間農人，不可傷害（測試與農人互動用）' },
+  { kind: 'palace_guard', name: '未央侍衛', category: 'enemy', hp: 460, desc: '高血量持刀宮衛，近戰追擊測試' },
+];
+
 export interface WorldActor {
   id: string;
   name: string;
